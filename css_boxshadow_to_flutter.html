@@ -1,0 +1,205 @@
+
+<style>
+  body { font-family: monospace; }
+  .wrap { padding: 1rem 0; }
+  canvas { border: 1px solid #ccc; display: block; image-rendering: pixelated; }
+  textarea { width: 100%; height: 200px; font-size: 11px; font-family: monospace; box-sizing: border-box; margin-top: 8px; }
+  button { margin: 6px 4px 0 0; padding: 6px 14px; cursor: pointer; font-size: 13px; }
+  .label { font-size: 12px; color: var(--color-text-secondary); margin: 1rem 0 4px; }
+  .row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .info { font-size: 12px; color: var(--color-text-secondary); margin-top: 4px; }
+</style>
+
+<div class="wrap">
+  <div class="label">Paste CSS box-shadow data:</div>
+  <textarea id="cssInput" placeholder="Paste box-shadow value here (e.g. #rrggbb 0 0, #rrggbb 1px 0, ...)"></textarea>
+  <div>
+    <button onclick="parse()">Convert → Flutter</button>
+    <button onclick="copyFlutter()">Copy Flutter code</button>
+    <button onclick="copyPixels()">Copy pixel bytes</button>
+  </div>
+
+  <div class="label" style="margin-top:1.2rem;">Preview (2× scale):</div>
+  <div class="row">
+    <div>
+      <canvas id="cv"></canvas>
+      <div class="info" id="info">No data yet</div>
+    </div>
+  </div>
+
+  <div class="label" style="margin-top:1.2rem;">Flutter CustomPainter code:</div>
+  <textarea id="flutterOut" readonly placeholder="Flutter code will appear here after conversion..."></textarea>
+</div>
+
+<script>
+let pixelMap = {};
+let imgW = 0, imgH = 0;
+
+function parseShadowValue(raw) {
+  const parts = raw.trim().split(',');
+  pixelMap = {};
+  let maxX = 0, maxY = 0;
+  for (const part of parts) {
+    const p = part.trim();
+    if (!p) continue;
+    const m = p.match(/^(#[0-9a-fA-F]{3,8})\s+([-\d.]+)(?:px)?\s+([-\d.]+)(?:px)?$/);
+    if (!m) continue;
+    const color = m[1];
+    const x = Math.round(parseFloat(m[2]));
+    const y = Math.round(parseFloat(m[3]));
+    if (x < 0 || y < 0) continue;
+    pixelMap[`${x},${y}`] = color;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  imgW = maxX + 1;
+  imgH = maxY + 1;
+}
+
+function hexToRgb(hex) {
+  let h = hex.replace('#','');
+  if (h.length === 3) h = h.split('').map(c=>c+c).join('');
+  const n = parseInt(h.substring(0,6), 16);
+  return [(n>>16)&255, (n>>8)&255, n&255];
+}
+
+function parse() {
+  const raw = document.getElementById('cssInput').value;
+  if (!raw.trim()) { alert('Please paste box-shadow data first.'); return; }
+
+  parseShadowValue(raw);
+
+  const cv = document.getElementById('cv');
+  const scale = 2;
+  cv.width = imgW * scale;
+  cv.height = imgH * scale;
+  const ctx = cv.getContext('2d');
+  const img = ctx.createImageData(imgW * scale, imgH * scale);
+
+  for (let py = 0; py < imgH; py++) {
+    for (let px = 0; px < imgW; px++) {
+      const color = pixelMap[`${px},${py}`] || '#000000';
+      const [r,g,b] = hexToRgb(color);
+      for (let sy = 0; sy < scale; sy++) {
+        for (let sx = 0; sx < scale; sx++) {
+          const i = ((py*scale+sy)*imgW*scale + (px*scale+sx)) * 4;
+          img.data[i]=r; img.data[i+1]=g; img.data[i+2]=b; img.data[i+3]=255;
+        }
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const count = Object.keys(pixelMap).length;
+  document.getElementById('info').textContent = `${imgW} × ${imgH} px | ${count} colored pixels`;
+
+  generateFlutter();
+}
+
+function generateFlutter() {
+  const lines = [];
+  lines.push(`import 'dart:typed_data';`);
+  lines.push(`import 'dart:ui' as ui;`);
+  lines.push(`import 'package:flutter/material.dart';`);
+  lines.push(``);
+  lines.push(`// ── Generated pixel art widget ────────────────────────`);
+  lines.push(`// Size: ${imgW}×${imgH} px`);
+  lines.push(``);
+  lines.push(`class PixelArtWidget extends StatefulWidget {`);
+  lines.push(`  final double scale;`);
+  lines.push(`  const PixelArtWidget({super.key, this.scale = 1.0});`);
+  lines.push(`  @override State<PixelArtWidget> createState() => _PixelArtWidgetState();`);
+  lines.push(`}`);
+  lines.push(``);
+  lines.push(`class _PixelArtWidgetState extends State<PixelArtWidget> {`);
+  lines.push(`  ui.Image? _image;`);
+  lines.push(``);
+  lines.push(`  @override`);
+  lines.push(`  void initState() {`);
+  lines.push(`    super.initState();`);
+  lines.push(`    _buildImage().then((img) => setState(() => _image = img));`);
+  lines.push(`  }`);
+  lines.push(``);
+  lines.push(`  Future<ui.Image> _buildImage() async {`);
+  lines.push(`    final bytes = _pixelBytes();`);
+  lines.push(`    final completer = Completer<ui.Image>();`);
+  lines.push(`    ui.decodeImageFromPixels(`);
+  lines.push(`      bytes, ${imgW}, ${imgH}, ui.PixelFormat.rgba8888,`);
+  lines.push(`      (img) => completer.complete(img),`);
+  lines.push(`    );`);
+  lines.push(`    return completer.future;`);
+  lines.push(`  }`);
+  lines.push(``);
+  lines.push(`  @override`);
+  lines.push(`  Widget build(BuildContext context) {`);
+  lines.push(`    if (_image == null) return const SizedBox();`);
+  lines.push(`    return SizedBox(`);
+  lines.push(`      width: ${imgW} * widget.scale,`);
+  lines.push(`      height: ${imgH} * widget.scale,`);
+  lines.push(`      child: CustomPaint(painter: _PixelPainter(_image!, widget.scale)),`);
+  lines.push(`    );`);
+  lines.push(`  }`);
+  lines.push(`}`);
+  lines.push(``);
+  lines.push(`class _PixelPainter extends CustomPainter {`);
+  lines.push(`  final ui.Image image;`);
+  lines.push(`  final double scale;`);
+  lines.push(`  const _PixelPainter(this.image, this.scale);`);
+  lines.push(`  @override`);
+  lines.push(`  void paint(Canvas canvas, Size size) {`);
+  lines.push(`    final paint = Paint()..filterQuality = FilterQuality.none;`);
+  lines.push(`    canvas.drawImageRect(`);
+  lines.push(`      image,`);
+  lines.push(`      Rect.fromLTWH(0, 0, ${imgW}, ${imgH}),`);
+  lines.push(`      Rect.fromLTWH(0, 0, size.width, size.height),`);
+  lines.push(`      paint,`);
+  lines.push(`    );`);
+  lines.push(`  }`);
+  lines.push(`  @override bool shouldRepaint(_PixelPainter old) => old.image != image;`);
+  lines.push(`}`);
+  lines.push(``);
+  lines.push(`// ── Pixel data (RGBA, ${imgW}×${imgH}) ──`);
+  lines.push(`Uint8List _pixelBytes() {`);
+  lines.push(`  final d = Uint8List(${imgW} * ${imgH} * 4);`);
+
+  let assignments = [];
+  for (let py = 0; py < imgH; py++) {
+    for (let px = 0; px < imgW; px++) {
+      const c = pixelMap[`${px},${py}`];
+      if (!c) continue;
+      const [r,g,b] = hexToRgb(c);
+      const i = (py * imgW + px) * 4;
+      assignments.push(`  d[${i}]=${r};d[${i+1}]=${g};d[${i+2}]=${b};d[${i+3}]=255;`);
+    }
+  }
+
+  const chunkSize = 20;
+  for (let i = 0; i < assignments.length; i += chunkSize) {
+    lines.push(assignments.slice(i, i+chunkSize).join(''));
+  }
+
+  lines.push(`  return d;`);
+  lines.push(`}`);
+
+  document.getElementById('flutterOut').value = lines.join('\n');
+}
+
+function copyFlutter() {
+  const ta = document.getElementById('flutterOut');
+  if (!ta.value) { alert('Convert first.'); return; }
+  navigator.clipboard.writeText(ta.value).then(() => alert('Flutter code copied!'));
+}
+
+function copyPixels() {
+  if (!Object.keys(pixelMap).length) { alert('Convert first.'); return; }
+  const bytes = [];
+  for (let py = 0; py < imgH; py++) {
+    for (let px = 0; px < imgW; px++) {
+      const c = pixelMap[`${px},${py}`] || '#000000';
+      const [r,g,b] = hexToRgb(c);
+      bytes.push(r,g,b,255);
+    }
+  }
+  navigator.clipboard.writeText(bytes.join(',')).then(() => alert('Pixel bytes copied!'));
+}
+</script>
